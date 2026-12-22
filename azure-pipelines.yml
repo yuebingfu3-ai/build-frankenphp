@@ -7,7 +7,7 @@ parameters:
   - name: target
     displayName: 选择编译平台（all 为全部平台）
     type: string
-    default: linux_x64
+    default: macos_x64 
     values:
       - macos_arm64
       - macos_x64
