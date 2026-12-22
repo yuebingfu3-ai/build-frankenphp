@@ -1,0 +1,83 @@
+
+name: Test FrankenPHP curl Build (macOS Intel)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-curl:
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout Docurio
+        uses: actions/checkout@v4
+        with:
+          path: php-builder
+
+      - name: Install Build Tools
+        run: |
+          brew install cmake bison re2c pkg-config
+          echo "$(brew --prefix)/opt/bison/bin" >> $GITHUB_PATH
+
+      - name: Show Build Environment
+        run: |
+          echo "========== SYSTEM =========="
+          uname -a
+          sw_vers
+          echo "========== ARCH =========="
+          uname -m
+          echo "========== COMPILER =========="
+          clang --version
+          cmake --version
+          echo "========== SDK =========="
+          xcrun --show-sdk-path
+          echo "========== TOOLS =========="
+          which cmake
+          which bison
+          which pkg-config
+
+      - name: Clone FrankenPHP
+        run: |
+          git clone --depth 1 https://github.com/php/frankenphp.git
+          cd frankenphp
+          git rev-parse HEAD
+
+      - name: Build FrankenPHP
+        continue-on-error: true
+        run: |
+          cd frankenphp
+          EMBED=${{ github.workspace }}/php-builder ./build-static.sh
+
+      - name: Diagnose curl
+        if: always()
+        run: |
+          echo "========== CURL BUILD DIRECTORY =========="
+          ls -lah frankenphp/dist/source/curl/build || true
+
+          echo "========== CURL BUILD VERBOSE =========="
+          if [ -d frankenphp/dist/source/curl/build ]; then
+            cd frankenphp/dist/source/curl/build
+            cmake --build . --verbose -j 4 2>&1 | tee "$GITHUB_WORKSPACE/curl-verbose.log" || true
+          fi
+
+          echo "========== ERROR SEARCH =========="
+          grep -in -B 5 -A 10 -E \
+            "error:|fatal error:|undefined reference|not found|failed" \
+            frankenphp/dist/log/spc.output.log | tail -150 || true
+
+          echo "========== CMAKE CONFIGURE LOG =========="
+          tail -200 frankenphp/dist/log/lib.curl.cmake-configure.log || true
+
+          echo "========== SHELL LOG =========="
+          tail -200 frankenphp/dist/log/spc.shell.log || true
+
+      - name: Upload Diagnostic Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: curl-diagnostic-logs
+          path: |
+            frankenphp/dist/log/
+            curl-verbose.log
+          if-no-files-found: warn
+          retention-days: 7

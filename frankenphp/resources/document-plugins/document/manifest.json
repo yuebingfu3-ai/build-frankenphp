@@ -1,0 +1,86 @@
+{
+    "id": "document",
+    "apiVersion": 1,
+    "frontend": "frontend/plugin.js",
+    "languages": [
+        "zh",
+        "en",
+        "fr"
+    ],
+    "backend": {
+        "handler": "DocumentPlugins\\document\\backend\\DocumentContent",
+        "routes": {
+            "section__export_docx": [
+                "DocumentPlugins\\document\\backend\\WordExport",
+                "export"
+            ]
+        },
+        "converters": {
+            "doc": "DocumentPlugins\\document\\backend\\WordFileConverter"
+        }
+    },
+    "types": [
+        {
+            "type": "document",
+            "label": "新建文档",
+            "icon": "md-list-box",
+            "color": "#2d8cf0",
+            "action": "create",
+            "contentStorage": "database",
+            "title": "文档",
+            "contentVariants": true,
+            "historyPreview": true
+        },
+        {
+            "type": "markdown",
+            "label": "新建 Markdown",
+            "icon": "logo-markdown",
+            "color": "#515a6e",
+            "action": "create",
+            "storageType": "document",
+            "aliases": [
+                "md"
+            ],
+            "contentStorage": "database",
+            "title": "Markdown",
+            "historyPreview": true
+        },
+        {
+            "type": "doc",
+            "label": "上传 Word 文档",
+            "icon": "md-list-box",
+            "color": "#2b85e4",
+            "action": "upload",
+            "divided": true,
+            "extensions": [
+                "doc",
+                "docx"
+            ],
+            "contentStorage": "attachment",
+            "conversion": {
+                "target": "document",
+                "extensions": [
+                    "docx"
+                ],
+                "api": "docs/section/convert_docx/",
+                "error": "Word 文档转换失败！",
+                "unsupported": "仅支持 DOCX 格式转换！",
+                "preferredExtension": "docx"
+            },
+            "title": "Word",
+            "historyPreview": true,
+            "maxUploadBytes": 52428800
+        }
+    ],
+    "schemaVersion": 1,
+    "desktopFind": [
+        {
+            "file": "desktop/find-rich.js",
+            "priority": 20
+        },
+        {
+            "file": "desktop/find-markdown.js",
+            "priority": 30
+        }
+    ]
+}

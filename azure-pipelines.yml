@@ -1,0 +1,229 @@
+# 将仓库 frankenphp/ 中已准备好的主应用嵌入 FrankenPHP。
+# Run pipeline 时选择 target，也可修改下方 default 设置默认平台。
+trigger: none
+pr: none
+
+parameters:
+  - name: target
+    displayName: 选择编译平台（all 为全部平台）
+    type: string
+    default: linux_x64
+    values:
+      - macos_arm64
+      - macos_x64
+      - windows_x64
+      - linux_x64
+      - all
+
+  - name: macArmPool
+    displayName: macOS ARM64 Agent Pool（可填写自托管池名称）
+    type: string
+    default: Azure Pipelines
+
+  - name: frankenphpRef
+    displayName: FrankenPHP Git ref（macOS）
+    type: string
+    default: main
+
+  - name: linuxBuilderImage
+    displayName: FrankenPHP Linux 静态编译镜像
+    type: string
+    default: dunglas/frankenphp:static-builder-gnu
+
+  - name: windowsSpcVersion
+    displayName: Windows StaticPHP v3 编译工具版本
+    type: string
+    default: nightly
+
+variables:
+  phpVersion: '8.4'
+  phpExtensions: 'bcmath,ctype,curl,dom,fileinfo,filter,gd,iconv,libxml,mbstring,openssl,pcntl,pdo,pdo_mysql,pdo_sqlite,session,simplexml,sqlite3,tokenizer,xml,xmlreader,xmlwriter,zip,zlib,opcache'
+
+jobs:
+  # 编译时仅生成所选平台的任务；all 会生成四个独立任务。
+  - ${{ each platform in split('macos_arm64,macos_x64,windows_x64,linux_x64', ',') }}:
+    - ${{ if or(eq(parameters.target, 'all'), eq(parameters.target, platform)) }}:
+      - job: ${{ format('Build_{0}', platform) }}
+        displayName: ${{ format('编译 FrankenPHP ({0})', platform) }}
+        timeoutInMinutes: 180
+
+        pool:
+          ${{ if eq(platform, 'linux_x64') }}:
+            vmImage: ubuntu-24.04
+          ${{ if eq(platform, 'windows_x64') }}:
+            vmImage: windows-2025
+          ${{ if eq(platform, 'macos_x64') }}:
+            vmImage: macOS-15
+          ${{ if eq(platform, 'macos_arm64') }}:
+            ${{ if eq(parameters.macArmPool, 'Azure Pipelines') }}:
+              # Microsoft 托管 ARM64 镜像需要组织已获得预览访问权限。
+              vmImage: macos-15-arm64
+            ${{ else }}:
+              # 可使用安装了 Azure Pipelines Agent 和 Homebrew 的 Apple Silicon Mac。
+              name: ${{ parameters.macArmPool }}
+
+        steps:
+          - checkout: self
+            clean: true
+
+          - ${{ if ne(platform, 'windows_x64') }}:
+            - bash: |
+                set -euo pipefail
+                app_dir="$(Build.SourcesDirectory)/frankenphp"
+                for required_file in artisan composer.json composer.lock vendor/autoload.php public/index.php public/mix-manifest.json; do
+                  if [[ ! -s "$app_dir/$required_file" ]]; then
+                    echo "缺少主应用文件: frankenphp/$required_file" >&2
+                    exit 1
+                  fi
+                done
+                # Git 不跟踪空目录，恢复 Laravel 运行时所需的目录结构。
+                mkdir -p "$app_dir"/{bootstrap/cache,storage/app/public,storage/framework/cache/data,storage/framework/sessions,storage/framework/views,storage/framework/testing,storage/logs,public/tmp,public/uploads}
+              displayName: 检查预编译的主应用文件
+
+          - ${{ if eq(platform, 'linux_x64') }}:
+            - bash: |
+                set -euo pipefail
+                app_dir="$(Build.SourcesDirectory)/frankenphp"
+                output="$(Build.ArtifactStagingDirectory)/binary"
+                mkdir -p "$output"
+                docker run --rm \
+                  -v "$app_dir:/go/src/app/dist/app:ro" \
+                  -v "$output:/output" \
+                  -e EMBED=/go/src/app/dist/app \
+                  -e OUTPUT_DIR=/output \
+                  -e PHP_VERSION="$PHP_VERSION" \
+                  -e PHP_EXTENSIONS="$PHP_EXTENSIONS" \
+                  "$BUILDER_IMAGE"
+                sudo chown -R "$(id -u):$(id -g)" "$output"
+                mv "$output/frankenphp-linux-x86_64" "$output/wookteam-server"
+              displayName: 编译 Linux x64
+              env:
+                BUILDER_IMAGE: ${{ parameters.linuxBuilderImage }}
+                PHP_VERSION: $(phpVersion)
+                PHP_EXTENSIONS: $(phpExtensions)
+
+          - ${{ if or(eq(platform, 'macos_arm64'), eq(platform, 'macos_x64')) }}:
+            - bash: |
+                set -euo pipefail
+                if [[ "$(uname -m)" != "$EXPECTED_ARCH" ]]; then
+                  echo "Agent 架构错误：需要 $EXPECTED_ARCH，实际为 $(uname -m)" >&2
+                  exit 1
+                fi
+                brew install cmake bison re2c pkg-config
+                export PATH="$(brew --prefix bison)/bin:$PATH"
+                work_dir="$(mktemp -d "$(Agent.TempDirectory)/frankenphp.XXXXXX")"
+                trap 'rm -rf "$work_dir"' EXIT
+                git clone --depth 1 --branch "$FRANKENPHP_REF" https://github.com/php/frankenphp.git "$work_dir"
+                cd "$work_dir"
+                export EMBED="$(Build.SourcesDirectory)/frankenphp"
+                ./build-static.sh
+                output="$(Build.ArtifactStagingDirectory)/binary"
+                mkdir -p "$output"
+                binary="dist/frankenphp-mac-$(uname -m)"
+                if [[ ! -f "$binary" ]]; then
+                  binary="dist/frankenphp-darwin-$(uname -m)"
+                fi
+                cp "$binary" "$output/wookteam-server"
+              displayName: 编译 macOS
+              env:
+                ${{ if eq(platform, 'macos_arm64') }}:
+                  EXPECTED_ARCH: arm64
+                ${{ else }}:
+                  EXPECTED_ARCH: x86_64
+                FRANKENPHP_REF: ${{ parameters.frankenphpRef }}
+                PHP_VERSION: $(phpVersion)
+                PHP_EXTENSIONS: $(phpExtensions)
+
+          - ${{ if eq(platform, 'windows_x64') }}:
+            - pwsh: |
+                $ErrorActionPreference = 'Stop'
+                $appDir = Join-Path $env:BUILD_SOURCESDIRECTORY 'frankenphp'
+                $requiredFiles = @('artisan', 'composer.json', 'composer.lock', 'vendor/autoload.php', 'public/index.php', 'public/mix-manifest.json')
+                foreach ($relative in $requiredFiles) {
+                    $file = Get-Item -LiteralPath (Join-Path $appDir $relative) -ErrorAction SilentlyContinue
+                    if (-not $file -or $file.PSIsContainer -or $file.Length -eq 0) {
+                        throw "缺少主应用文件: frankenphp/$relative"
+                    }
+                }
+                $runtimeDirs = @('bootstrap/cache', 'storage/app/public', 'storage/framework/cache/data', 'storage/framework/sessions', 'storage/framework/views', 'storage/framework/testing', 'storage/logs', 'public/tmp', 'public/uploads')
+                foreach ($relative in $runtimeDirs) {
+                    New-Item -ItemType Directory -Force -Path (Join-Path $appDir $relative) | Out-Null
+                }
+              displayName: 检查预编译的主应用文件（Windows）
+
+            - pwsh: |
+                $ErrorActionPreference = 'Stop'
+                $appDir = Join-Path $env:BUILD_SOURCESDIRECTORY 'frankenphp'
+                $workDir = Join-Path $env:AGENT_TEMPDIRECTORY 'frankenphp-static'
+                New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+                Set-Location $workDir
+                $spc = Join-Path $workDir 'spc.exe'
+                Invoke-WebRequest -Uri "https://dl.static-php.dev/v3/spc-bin/$env:SPC_VERSION/spc-windows-x64.exe" -OutFile $spc
+
+                # PCNTL 为 Unix 扩展，Windows 静态 PHP 不支持。
+                $extensions = ($env:PHP_EXTENSIONS.Split(',') | Where-Object { $_ -ne 'pcntl' }) -join ','
+                $embedPath = $appDir.Replace('\', '/').Replace("'", "''")
+                @"
+                php-version: '$env:PHP_VERSION'
+                extensions: '$extensions'
+                sapi:
+                  - frankenphp
+                build-options:
+                  enable-zts: true
+                  with-frankenphp-app: '$embedPath'
+                download-options:
+                  prefer-binary: true
+                  retry: 5
+                "@ | Set-Content -LiteralPath 'craft.yml' -Encoding utf8
+
+                & $spc doctor --install
+                if ($LASTEXITCODE -ne 0) { throw 'StaticPHP 环境准备失败' }
+                & $spc craft craft.yml
+                if ($LASTEXITCODE -ne 0) { throw 'Windows FrankenPHP 编译失败' }
+
+                $output = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'binary'
+                New-Item -ItemType Directory -Force -Path $output | Out-Null
+                Copy-Item -LiteralPath (Join-Path $workDir 'buildroot/bin/frankenphp.exe') -Destination (Join-Path $output 'wookteam-server.exe')
+              displayName: 编译 Windows x64（StaticPHP v3 静态嵌入）
+              env:
+                SPC_VERSION: ${{ parameters.windowsSpcVersion }}
+                PHP_VERSION: $(phpVersion)
+                PHP_EXTENSIONS: $(phpExtensions)
+
+          - ${{ if ne(platform, 'windows_x64') }}:
+            - bash: |
+                set -euo pipefail
+                chmod +x wookteam-server
+                if [[ "$(uname -s)" == Darwin ]]; then
+                  strip -S wookteam-server
+                  codesign --force --sign - wookteam-server
+                else
+                  strip --strip-debug wookteam-server
+                fi
+                file wookteam-server
+                ./wookteam-server version
+                ./wookteam-server php-cli -r 'print_r(get_loaded_extensions());'
+                ./wookteam-server php-cli artisan --version
+              displayName: 检查编译产物
+              workingDirectory: $(Build.ArtifactStagingDirectory)/binary
+
+          - ${{ if eq(platform, 'windows_x64') }}:
+            - pwsh: |
+                $ErrorActionPreference = 'Stop'
+                & .\wookteam-server.exe version
+                if ($LASTEXITCODE -ne 0) { throw 'FrankenPHP 版本检查失败' }
+                & .\wookteam-server.exe php-cli -r 'print_r(get_loaded_extensions());'
+                if ($LASTEXITCODE -ne 0) { throw 'PHP 扩展检查失败' }
+                & .\wookteam-server.exe php-cli artisan --version
+                if ($LASTEXITCODE -ne 0) { throw 'Laravel 检查失败' }
+              displayName: 检查 Windows 编译产物
+              workingDirectory: $(Build.ArtifactStagingDirectory)/binary
+
+          - task: PublishPipelineArtifact@1
+            displayName: 发布 FrankenPHP 二进制文件
+            inputs:
+              ${{ if eq(platform, 'windows_x64') }}:
+                targetPath: $(Build.ArtifactStagingDirectory)/binary/wookteam-server.exe
+              ${{ else }}:
+                targetPath: $(Build.ArtifactStagingDirectory)/binary/wookteam-server
+              artifact: ${{ format('wookteam-{0}', replace(platform, '_', '-')) }}

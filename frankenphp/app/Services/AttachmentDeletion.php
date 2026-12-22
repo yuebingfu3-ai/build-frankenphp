@@ -1,0 +1,93 @@
+<?php
+
+namespace App\Services;
+
+use Illuminate\Database\Connection;
+use App\DocumentPlugins\ContentStorage;
+use App\DocumentPlugins\Registry;
+use Illuminate\Support\Facades\Log;
+
+class AttachmentDeletion
+{
+public static function deleteSection(Connection $db, array $section): void
+{
+$roots = [];
+if ($db->getDriverName() === "\x73\x71\x6c\x69\x74\x65") {
+$roots = self::enabledRoots();
+}
+$queue = $roots ? new CloudUploadQueueStore($db) : null;
+
+$contentFiles = $db->transaction(function () use ($db, $section, $queue, $roots) {
+$id = $section["\x69\x64"];
+$db->table("\x64\x6f\x63\x73\x5f\x73\x65\x63\x74\x69\x6f\x6e")->where("\x69\x64", $id)->lockForUpdate()->first();
+$contents = $db->table("\x64\x6f\x63\x73\x5f\x63\x6f\x6e\x74\x65\x6e\x74")->where("\x73\x69\x64", $id);
+$paths = [];
+$contentFiles = [];
+foreach ($contents->pluck("\x63\x6f\x6e\x74\x65\x6e\x74") as $content) {
+if (ContentStorage::isFileReference($content)) {
+$contentFiles[] = $content;
+if ($queue && ($syncPath = ContentStorage::syncPath($content, $id))) {
+$paths[$syncPath] = true;
+}
+}
+if ($queue) {
+$path = json_decode($content, true)["\x66\x69\x6c\x65\x5f\x70\x61\x74\x68"] ?? "";
+if (is_string($path) && preg_match("\x7e\x5e\x75\x70\x6c\x6f\x61\x64\x73\x2f\x64\x6f\x63\x73\x2f\x66\x69\x6c\x65\x73\x2f\x5b\x30\x2d\x39\x5d\x2b\x2f\x5b\x61\x2d\x7a\x41\x2d\x5a\x30\x2d\x39\x5f\x2d\x5d\x2b\x5c\x2e\x28\x5b\x61\x2d\x7a\x30\x2d\x39\x5d\x2b\x29\x24\x7e\x69\x44", $path, $matches)
+&& Registry::uploadedTypeForExtension(strtolower($matches[1])) !== null) {
+$paths[$path] = true;
+}
+}
+}
+$db->table("\x64\x6f\x63\x73\x5f\x73\x65\x63\x74\x69\x6f\x6e")->where("\x70\x61\x72\x65\x6e\x74\x69\x64", $id)->update(["\x70\x61\x72\x65\x6e\x74\x69\x64" => $section["\x70\x61\x72\x65\x6e\x74\x69\x64"]]);
+$db->table("\x64\x6f\x63\x73\x5f\x73\x65\x63\x74\x69\x6f\x6e")->where("\x69\x64", $id)->delete();
+$contents->delete();
+
+foreach (array_keys($paths) as $path) {
+ 
+if (strpos($path, "\x75\x70\x6c\x6f\x61\x64\x73\x2f\x64\x6f\x63\x73\x2f\x66\x69\x6c\x65\x73\x2f") === 0) {
+$references = $db->table("\x64\x6f\x63\x73\x5f\x63\x6f\x6e\x74\x65\x6e\x74")->where("\x63\x6f\x6e\x74\x65\x6e\x74", "\x6c\x69\x6b\x65", "\x25" . basename($path) . "\x25");
+foreach ($references->pluck("\x63\x6f\x6e\x74\x65\x6e\x74") as $content) {
+if ((json_decode($content, true)["\x66\x69\x6c\x65\x5f\x70\x61\x74\x68"] ?? null) === $path) {
+continue 2;
+}
+}
+}
+$queue->enqueue([
+"\x6f\x70\x65\x72\x61\x74\x69\x6f\x6e" => "\x64\x65\x6c\x65\x74\x65\x46\x69\x6c\x65",
+"\x6c\x6f\x63\x61\x6c\x44\x69\x72" => $path,
+"\x72\x65\x6d\x6f\x74\x65\x44\x69\x72\x73" => array_map(fn ($root) => $root . substr($path, strlen("\x75\x70\x6c\x6f\x61\x64\x73")), $roots),
+"\x74\x61\x72\x67\x65\x74\x73" => array_keys($roots),
+"\x70\x72\x69\x6f\x72\x69\x74\x79" => 0,
+]);
+}
+return $contentFiles;
+});
+foreach (array_unique($contentFiles) as $content) {
+try {
+ContentStorage::remove($content, $section["\x69\x64"]);
+} catch (\Throwable $e) {
+Log::warning("\x43\x61\x6e\x6e\x6f\x74\x20\x72\x65\x6d\x6f\x76\x65\x20\x64\x6f\x63\x75\x6d\x65\x6e\x74\x20\x63\x6f\x6e\x74\x65\x6e\x74", ["\x73\x69\x64" => $section["\x69\x64"], "\x6d\x65\x73\x73\x61\x67\x65" => $e->getMessage()]);
+}
+}
+}
+
+private static function enabledRoots(): array
+{
+$file = getenv("\x44\x45\x53\x4b\x54\x4f\x50\x5f\x43\x4f\x4e\x46\x49\x47\x5f\x50\x41\x54\x48");
+if (!$file || !is_file($file)) {
+return [];
+}
+$config = json_decode(file_get_contents($file), true, 512, JSON_THROW_ON_ERROR);
+if (empty($config["\x63\x6c\x6f\x75\x64\x5f\x73\x79\x6e\x63\x5f\x65\x6e\x61\x62\x6c\x65\x64"])) {
+return [];
+}
+$roots = json_decode(getenv("\x43\x4c\x4f\x55\x44\x5f\x55\x50\x4c\x4f\x41\x44\x5f\x52\x4f\x4f\x54\x53") ?: "\x7b\x7d", true, 512, JSON_THROW_ON_ERROR);
+$enabled = $config["\x63\x6c\x6f\x75\x64\x5f\x73\x79\x6e\x63\x5f\x65\x6e\x61\x62\x6c\x65\x64\x5f\x62\x79\x5f\x64\x72\x69\x76\x65"] ?? null;
+foreach ($roots as $cloud => $root) {
+if ($enabled !== null && empty($enabled[$cloud])) {
+unset($roots[$cloud]);
+}
+}
+return $roots;
+}
+}

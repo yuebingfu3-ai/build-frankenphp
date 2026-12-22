@@ -1,0 +1,19 @@
+<?php
+
+use Illuminate\Foundation\Inspiring;
+use Illuminate\Support\Facades\Artisan;
+
+ 
+
+
+
+
+
+
+
+
+
+
+Artisan::command("\x69\x6e\x73\x70\x69\x72\x65", function () {
+$this->comment(Inspiring::quote());
+})->describe("\x44\x69\x73\x70\x6c\x61\x79\x20\x61\x6e\x20\x69\x6e\x73\x70\x69\x72\x69\x6e\x67\x20\x71\x75\x6f\x74\x65");

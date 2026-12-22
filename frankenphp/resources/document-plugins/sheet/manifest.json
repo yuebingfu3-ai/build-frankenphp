@@ -1,0 +1,92 @@
+{
+    "id": "sheet",
+    "apiVersion": 1,
+    "frontend": "frontend/plugin.js",
+    "languages": [
+        "zh",
+        "en",
+        "fr"
+    ],
+    "backend": {
+        "handler": "DocumentPlugins\\sheet\\backend\\SheetContent",
+        "routes": {
+            "section__export_excel": [
+                "DocumentPlugins\\sheet\\backend\\SpreadsheetExport",
+                "export"
+            ],
+            "sheet__db_connections": [
+                "DocumentPlugins\\sheet\\backend\\DatabaseActions",
+                "sheet__db_connections"
+            ],
+            "sheet__db_excel_sources": [
+                "DocumentPlugins\\sheet\\backend\\DatabaseActions",
+                "sheet__db_excel_sources"
+            ],
+            "sheet__db_connection_test": [
+                "DocumentPlugins\\sheet\\backend\\DatabaseActions",
+                "sheet__db_connection_test"
+            ],
+            "sheet__db_connection_save": [
+                "DocumentPlugins\\sheet\\backend\\DatabaseActions",
+                "sheet__db_connection_save"
+            ],
+            "sheet__db_connection_delete": [
+                "DocumentPlugins\\sheet\\backend\\DatabaseActions",
+                "sheet__db_connection_delete"
+            ],
+            "sheet__db_import": [
+                "DocumentPlugins\\sheet\\backend\\DatabaseActions",
+                "sheet__db_import"
+            ]
+        },
+        "converters": {
+            "excel": "DocumentPlugins\\sheet\\backend\\SpreadsheetFileConverter"
+        }
+    },
+    "types": [
+        {
+            "type": "sheet",
+            "label": "新建表格",
+            "icon": "md-grid",
+            "color": "#19be6b",
+            "action": "create",
+            "contentStorage": "database",
+            "title": "电子表格",
+            "alwaysCheckChanges": true,
+            "historyPreview": true
+        },
+        {
+            "type": "excel",
+            "label": "上传 Excel 表格",
+            "icon": "md-grid",
+            "color": "#18a058",
+            "action": "upload",
+            "extensions": [
+                "xls",
+                "xlsx"
+            ],
+            "contentStorage": "attachment",
+            "conversion": {
+                "target": "sheet",
+                "extensions": [
+                    "xls",
+                    "xlsx"
+                ],
+                "api": "docs/section/convert_excel/",
+                "error": "Excel 文档转换失败！",
+                "unsupported": "仅支持 XLS 和 XLSX 格式转换！",
+                "preferredExtension": "xlsx"
+            },
+            "title": "Excel",
+            "historyPreview": true,
+            "maxUploadBytes": 52428800
+        }
+    ],
+    "schemaVersion": 1,
+    "desktopFind": [
+        {
+            "file": "desktop/find.js",
+            "priority": 10
+        }
+    ]
+}

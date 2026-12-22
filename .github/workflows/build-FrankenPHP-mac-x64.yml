@@ -1,0 +1,84 @@
+name: Build FrankenPHP Static (macOS Intel)
+
+on:
+  workflow_dispatch: # 允许手动触发构建
+  push:
+    tags:
+      - 'v*' # 当你打 tag 时自动触发
+
+jobs:
+  build-macos-intel:
+    # 明确指定使用 Intel 架构的 macOS 运行器
+    runs-on: macos-15-intel
+
+    steps:
+      # 1. 检出你的 代码
+      - name: Checkout docurio repository
+        uses: actions/checkout@v4
+        with:
+          path: 'php-builder' # 下载到 子目录
+
+      # 2. 准备 PHP 环境（用于 composer install）
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+
+      # 3. 安装生产依赖并清理无用文件
+      - name: Install Dependencies
+        run: |
+          cd php-builder
+          composer install --no-dev --optimize-autoloader --no-interaction
+          # 清理不必要的大文件，减小最终二进制体积
+          rm -rf .git tests node_modules .github
+
+      # 4. 显式安装编译工具（解决 Doctor check 失败问题）
+      - name: Install Build Tools
+        run: |
+          brew update
+          brew install cmake bison re2c pkg-config
+          # 强制让构建脚本使用 Homebrew 安装的 bison（macOS 自带的版本过低）
+          echo "$(brew --prefix)/opt/bison/bin" >> $GITHUB_PATH
+
+      # 5. 克隆 FrankenPHP 源码
+      - name: Clone FrankenPHP
+        run: |
+          git clone --depth 1 https://github.com/php/frankenphp.git
+          cd frankenphp
+          # 切换到稳定的发布分支或 tag，这里使用最新代码
+          # 如果有特定版本需求，可以改成 git checkout v1.14.1
+
+      # 6. 执行 FrankenPHP 嵌入构建
+      - name: Build FrankenPHP with Embedded App
+        env:
+          EMBED: ${{ github.workspace }}/php-builder
+          # 1. 开启详细日志，万一有错能直接看到具体 error: 行
+          DEBUG: "1"
+          # 2. 按需指定项目实际需要的 PHP 扩展（大幅缩短编译时间并避开冷门库报错）
+          PHP_EXTENSIONS: "bcmath,ctype,curl,dom,fileinfo,filter,gd,iconv,intl,mbstring,openssl,pcntl,pdo,pdo_sqlite,phar,posix,session,simplexml,sockets,sqlite3,tokenizer,xml,xmlreader,xmlwriter,zip,zlib"
+          # 3. 明确指定稳定的 curl 底层依赖，跳过易出错的 libpsl / ldap / krb5
+          PHP_EXTENSION_LIBS: "openssl,zlib,nghttp2,zstd,brotli,sqlite,freetype,libjpeg,libwebp,libpng,icu,onig,libzip"
+          # 4. 抑制 macOS 15 (Xcode 16) 下部分 C 库因废弃 API 导致的编译报错
+          CFLAGS: "-Wno-deprecated-declarations -Wno-implicit-function-declaration"
+        run: |
+          cd frankenphp
+          ./build-static.sh
+
+      # 7. 重命名并准备产物
+      - name: Prepare Artifact
+        run: |
+          mkdir -p artifact
+          # 官方脚本默认生成的二进制名可能带架构后缀，这里抓取并重命名
+          cp frankenphp/dist/frankenphp-darwin-x86_64 artifact/docurio-server
+          chmod +x artifact/docurio-server
+          # 验证二进制文件信息（可选）
+          file artifact/docurio-server
+
+      # 8. 上传产物供下载
+      - name: Upload Binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: docurio-mac-intel
+          path: artifact/docurio-server
+          retention-days: 7

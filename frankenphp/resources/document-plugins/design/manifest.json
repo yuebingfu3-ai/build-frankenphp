@@ -1,0 +1,27 @@
+{
+    "id": "design",
+    "apiVersion": 1,
+    "frontend": "frontend/plugin.js",
+    "languages": [
+        "zh",
+        "en",
+        "fr"
+    ],
+    "backend": {
+        "handler": "DocumentPlugins\\design\\backend\\DesignContent"
+    },
+    "types": [
+        {
+            "type": "design",
+            "label": "新建设计画布",
+            "icon": "md-brush",
+            "color": "#e67e22",
+            "action": "create",
+            "contentStorage": "file",
+            "title": "设计画布",
+            "historyPreview": true
+        }
+    ],
+    "schemaVersion": 1,
+    "build": "build.js"
+}

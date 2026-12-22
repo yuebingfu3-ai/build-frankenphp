@@ -1,0 +1,24 @@
+{
+    "id": "flow",
+    "apiVersion": 1,
+    "frontend": "frontend/plugin.js",
+    "languages": [
+        "zh",
+        "en",
+        "fr"
+    ],
+    "types": [
+        {
+            "type": "flow",
+            "label": "新建流程图",
+            "icon": "md-git-branch",
+            "color": "#722ed1",
+            "action": "create",
+            "contentStorage": "database",
+            "title": "流程图",
+            "historyPreview": false
+        }
+    ],
+    "schemaVersion": 1,
+    "build": "build.js"
+}
