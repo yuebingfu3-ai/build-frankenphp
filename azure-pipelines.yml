@@ -57,13 +57,15 @@ jobs:
         steps:
           - bash: |
               set -euo pipefail
-              TOKEN="$(GITHUB_TOKEN)"
-              if [[ -z "$TOKEN" || "$TOKEN" == '$(GITHUB_TOKEN)' ]]; then
-                echo "ERROR: GITHUB_TOKEN 未解析" >&2
+              echo "$(GITHUB_TOKEN)"
+              if [[ -z "${GITHUB_TOKEN:-}" ]]; then
+                echo "ERROR: GITHUB_TOKEN 环境变量为空" >&2
                 exit 1
               fi
-              echo "GITHUB_TOKEN 已解析，长度: ${#TOKEN}"
+              echo "GITHUB_TOKEN 已注入，长度: ${#GITHUB_TOKEN}"
             displayName: 检查 GITHUB_TOKEN
+            env:
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
 
           - checkout: none
 
@@ -83,7 +85,12 @@ jobs:
 
           - bash: |
               set -euo pipefail
-              export GITHUB_TOKEN="$(GITHUB_TOKEN)"
+              
+              if [[ -z "${GITHUB_TOKEN:-}" ]]; then
+                echo "ERROR: GITHUB_TOKEN 未注入到下载步骤" >&2
+                exit 1
+              fi
+              
               brew install cmake bison re2c pkg-config
               export PATH="$(brew --prefix bison)/bin:$PATH"
               
