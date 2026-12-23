@@ -127,7 +127,7 @@ jobs:
                 if [[ ! -f "$binary" ]]; then
                   binary="dist/frankenphp-darwin-$(uname -m)"
                 fi
-                cp "$binary" "$output/wookteam-server"
+                cp "$binary" "$output/docurio-server"
               displayName: 编译 macOS
               env:
                 ${{ if eq(platform, 'macos_arm64') }}:
@@ -187,7 +187,7 @@ jobs:
 
                 $output = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'binary'
                 New-Item -ItemType Directory -Force -Path $output | Out-Null
-                Copy-Item -LiteralPath (Join-Path $workDir 'buildroot/bin/frankenphp.exe') -Destination (Join-Path $output 'wookteam-server.exe')
+                Copy-Item -LiteralPath (Join-Path $workDir 'buildroot/bin/frankenphp.exe') -Destination (Join-Path $output 'docurio-server.exe')
               displayName: 编译 Windows x64（StaticPHP v3 静态嵌入）
               env:
                 SPC_VERSION: ${{ parameters.windowsSpcVersion }}
@@ -197,28 +197,28 @@ jobs:
           - ${{ if ne(platform, 'windows_x64') }}:
             - bash: |
                 set -euo pipefail
-                chmod +x wookteam-server
+                chmod +x docurio-server
                 if [[ "$(uname -s)" == Darwin ]]; then
-                  strip -S wookteam-server
-                  codesign --force --sign - wookteam-server
+                  strip -S docurio-server
+                  codesign --force --sign - docurio-server
                 else
-                  strip --strip-debug wookteam-server
+                  strip --strip-debug docurio-server
                 fi
-                file wookteam-server
-                ./wookteam-server version
-                ./wookteam-server php-cli -r 'print_r(get_loaded_extensions());'
-                ./wookteam-server php-cli artisan --version
+                file docurio-server
+                ./docurio-server version
+                ./docurio-server php-cli -r 'print_r(get_loaded_extensions());'
+                ./docurio-server php-cli artisan --version
               displayName: 检查编译产物
               workingDirectory: $(Build.ArtifactStagingDirectory)/binary
 
           - ${{ if eq(platform, 'windows_x64') }}:
             - pwsh: |
                 $ErrorActionPreference = 'Stop'
-                & .\wookteam-server.exe version
+                & .\docurio-server.exe version
                 if ($LASTEXITCODE -ne 0) { throw 'FrankenPHP 版本检查失败' }
-                & .\wookteam-server.exe php-cli -r 'print_r(get_loaded_extensions());'
+                & .\docurio-server.exe php-cli -r 'print_r(get_loaded_extensions());'
                 if ($LASTEXITCODE -ne 0) { throw 'PHP 扩展检查失败' }
-                & .\wookteam-server.exe php-cli artisan --version
+                & .\docurio-server.exe php-cli artisan --version
                 if ($LASTEXITCODE -ne 0) { throw 'Laravel 检查失败' }
               displayName: 检查 Windows 编译产物
               workingDirectory: $(Build.ArtifactStagingDirectory)/binary
@@ -227,7 +227,7 @@ jobs:
             displayName: 发布 FrankenPHP 二进制文件
             inputs:
               ${{ if eq(platform, 'windows_x64') }}:
-                targetPath: $(Build.ArtifactStagingDirectory)/binary/wookteam-server.exe
+                targetPath: $(Build.ArtifactStagingDirectory)/binary/docurio-server.exe
               ${{ else }}:
-                targetPath: $(Build.ArtifactStagingDirectory)/binary/wookteam-server
-              artifact: ${{ format('wookteam-{0}', replace(platform, '_', '-')) }}
+                targetPath: $(Build.ArtifactStagingDirectory)/binary/docurio-server
+              artifact: ${{ format('docurio-{0}', replace(platform, '_', '-')) }}
