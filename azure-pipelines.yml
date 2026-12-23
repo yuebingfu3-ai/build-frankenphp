@@ -37,10 +37,15 @@ parameters:
     default: nightly
 
 variables:
-  phpVersion: '8.4'
-  phpExtensions: 'bcmath,ctype,curl,dom,fileinfo,filter,gd,iconv,libxml,mbstring,openssl,pcntl,pdo,pdo_mysql,pdo_sqlite,session,simplexml,sqlite3,tokenizer,xml,xmlreader,xmlwriter,zip,zlib,opcache'
+  - group: frankenphp-build
+  - name: phpVersion
+    value: '8.4'
+
+  - name: phpExtensions
+    value: 'bcmath,ctype,curl,dom,fileinfo,filter,gd,iconv,libxml,mbstring,openssl,pcntl,pdo,pdo_mysql,pdo_sqlite,session,simplexml,sqlite3,tokenizer,xml,xmlreader,xmlwriter,zip,zlib,opcache'
   # 缓存版本号，需要强制失效缓存时递增
-  cacheVersion: 'v1'
+  - name: cacheVersion
+    value: 'v1'
 
 jobs:
   - ${{ if eq(parameters.target, 'test_macos_curl') }}:
@@ -52,13 +57,14 @@ jobs:
         steps:
           - bash: |
               set -euo pipefail
-              TOKEN="$(GITHUB_TOKEN)"
-              if [[ -z "$TOKEN" || "$TOKEN" == '$(GITHUB_TOKEN)' ]]; then
+              if [[ -z "${GITHUB_TOKEN:-}" || "$GITHUB_TOKEN" == '$(GITHUB_TOKEN)' ]]; then
                 echo "ERROR: GITHUB_TOKEN 未解析，请检查变量组是否已授权给当前 Pipeline。" >&2
                 exit 1
               fi
-              echo "GITHUB_TOKEN 已解析，长度: ${#TOKEN}"
+              echo "GITHUB_TOKEN 已解析，长度: ${#GITHUB_TOKEN}"
             displayName: 检查 GITHUB_TOKEN
+            env:
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
 
           - checkout: none
 
