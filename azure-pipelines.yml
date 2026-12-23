@@ -96,10 +96,10 @@ jobs:
                 --enable-zts \
                 --no-strip \
                 -v; then
-                echo "==================== spc.shell.log 最后 150 行 ===================="
-                tail -n 150 log/spc.shell.log || true
-                echo "==================== lib.curl.cmake-configure.log ===================="
-                cat log/lib.curl.cmake-configure.log || true
+                echo "==================== 关键编译错误 (error:) ===================="
+                grep -iE "error:|undefined symbol|fatal error|ld: " log/spc.shell.log | tail -n 50 || true
+                echo "==================== spc.shell.log 最后 100 行 ===================="
+                tail -n 100 log/spc.shell.log || true
                 exit 1
               fi
 
