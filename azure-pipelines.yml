@@ -115,6 +115,10 @@ jobs:
                 trap 'rm -rf "$work_dir"' EXIT
                 git clone --depth 1 --branch "$FRANKENPHP_REF" https://github.com/php/frankenphp.git "$work_dir"
                 cd "$work_dir"
+                
+                # 修复 phpVersion != 8.6 时 build-static.sh 留下空 custom-git: 导致 YAML 校验失败的问题
+                sed -i '' 's/^  custom-git:$/  custom-git: []/' craft.yml
+                
                 export EMBED="$(Build.SourcesDirectory)/frankenphp"
                 ./build-static.sh
                 output="$(Build.ArtifactStagingDirectory)/binary"
