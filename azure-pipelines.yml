@@ -57,6 +57,9 @@ jobs:
         steps:
           - bash: |
               set -euo pipefail
+              echo "宏语法直接引用: $(GITHUB_TOKEN)"
+              echo "env 映射长度: ${#GITHUB_TOKEN}"
+              echo "env 映射前4位: ${GITHUB_TOKEN:0:4}"
               if [[ -z "${GITHUB_TOKEN:-}" || "$GITHUB_TOKEN" == '$(GITHUB_TOKEN)' ]]; then
                 echo "ERROR: GITHUB_TOKEN 未解析，请检查变量组是否已授权给当前 Pipeline。" >&2
                 exit 1
