@@ -52,14 +52,13 @@ jobs:
         steps:
           - bash: |
               set -euo pipefail
-              if [[ -z "${GITHUB_TOKEN:-}" || "${GITHUB_TOKEN}" == '$(GITHUB_TOKEN)' ]]; then
-                echo "ERROR: GITHUB_TOKEN 未设置或未被替换。请先在 Azure DevOps 管道变量中添加名为 GITHUB_TOKEN 的机密变量，并填入有效的 GitHub Personal Access Token。" >&2
+              TOKEN="$(GITHUB_TOKEN)"
+              if [[ -z "$TOKEN" || "$TOKEN" == '$(GITHUB_TOKEN)' ]]; then
+                echo "ERROR: GITHUB_TOKEN 未解析，请检查变量组是否已授权给当前 Pipeline。" >&2
                 exit 1
               fi
-              echo "GITHUB_TOKEN 已设置，长度: ${#GITHUB_TOKEN}"
+              echo "GITHUB_TOKEN 已解析，长度: ${#TOKEN}"
             displayName: 检查 GITHUB_TOKEN
-            env:
-              GITHUB_TOKEN: $(GITHUB_TOKEN)
 
           - checkout: none
 
@@ -108,7 +107,7 @@ jobs:
             displayName: 单独编译 curl 并输出完整报错日志
             env:
               GITHUB_TOKEN: $(GITHUB_TOKEN)
-              
+
   # 编译时仅生成所选平台的任务；all 会生成四个独立任务。
   - ${{ each platform in split('macos_arm64,macos_x64,windows_x64,linux_x64', ',') }}:
     - ${{ if or(eq(parameters.target, 'all'), eq(parameters.target, platform)) }}:
