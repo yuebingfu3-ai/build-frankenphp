@@ -56,10 +56,19 @@ jobs:
               work_dir="$(mktemp -d "$(Agent.TempDirectory)/spc-curl-test.XXXXXX")"
               trap 'rm -rf "$work_dir"' EXIT
               cd "$work_dir"
-              curl -fsSL "https://static-php.dev" | tar -xz
+              
+              ver=$(curl -fsSL https://dl.static-php.dev/v3/spc-bin/LATEST_VERSION.txt)
+              arch=$(uname -m)
+              if [ "$arch" = "arm64" ]; then
+                spc_url="https://dl.static-php.dev/v3/spc-bin/${ver}/spc-macos-aarch64"
+              else
+                spc_url="https://dl.static-php.dev/v3/spc-bin/${ver}/spc-macos-x86_64"
+              fi
+              curl -fsSL "$spc_url" -o spc
+              
               chmod +x ./spc
               ./spc doctor --auto-fix || true
-              ./spc download --for-extensions="curl" --prefer-pre-built
+              ./spc download --for-extensions="curl" --prefer-binary
               if ! ./spc build curl --build-libs="curl" -v; then
                 echo "=== spc.shell.log 最后 120 行 ==="
                 tail -n 120 log/spc.shell.log || true
