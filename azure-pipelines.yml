@@ -110,7 +110,7 @@ jobs:
               
               ./spc doctor --auto-fix || true
               ./spc download --for-extensions="curl" --prefer-binary
-              if ! ./spc build curl --with-libs="curl" -v; then
+              if ! ./spc build curl --with-libs="curl" --build-cli -v; then
                 echo "=== spc.shell.log 最后 120 行 ==="
                 tail -n 120 log/spc.shell.log || true
                 echo "=== CMakeConfigureLog ==="
