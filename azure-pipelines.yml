@@ -14,6 +14,7 @@ parameters:
       - windows_x64
       - linux_x64
       - all
+      - test_macos_curl
 
   - name: macArmPool
     displayName: macOS ARM64 Agent Pool（可填写自托管池名称）
@@ -40,6 +41,33 @@ variables:
   phpExtensions: 'bcmath,ctype,curl,dom,fileinfo,filter,gd,iconv,libxml,mbstring,openssl,pcntl,pdo,pdo_mysql,pdo_sqlite,session,simplexml,sqlite3,tokenizer,xml,xmlreader,xmlwriter,zip,zlib,opcache'
 
 jobs:
+  - ${{ if eq(parameters.target, 'test_macos_curl') }}:
+      - job: Test_MacOS_Curl
+        displayName: 快速测试 macOS x64 编译 curl
+        timeoutInMinutes: 30
+        pool:
+          vmImage: macOS-15
+        steps:
+          - checkout: none
+          - bash: |
+              set -euo pipefail
+              brew install cmake bison re2c pkg-config
+              export PATH="$(brew --prefix bison)/bin:$PATH"
+              work_dir="$(mktemp -d "$(Agent.TempDirectory)/spc-curl-test.XXXXXX")"
+              trap 'rm -rf "$work_dir"' EXIT
+              cd "$work_dir"
+              curl -fsSL "https://static-php.dev" | tar -xz
+              chmod +x ./spc
+              ./spc doctor --auto-fix || true
+              ./spc download --for-extensions="curl" --prefer-pre-built
+              if ! ./spc build curl --build-libs="curl" -v; then
+                echo "=== spc.shell.log 最后 120 行 ==="
+                tail -n 120 log/spc.shell.log || true
+                echo "=== CMakeConfigureLog ==="
+                cat log/lib.curl.cmake-configure.log || true
+                exit 1
+              fi
+            displayName: 单独编译 curl 并输出完整报错日志
   # 编译时仅生成所选平台的任务；all 会生成四个独立任务。
   - ${{ each platform in split('macos_arm64,macos_x64,windows_x64,linux_x64', ',') }}:
     - ${{ if or(eq(parameters.target, 'all'), eq(parameters.target, platform)) }}:
@@ -120,7 +148,17 @@ jobs:
                 sed -i '' 's/^  custom-git:$/  custom-git: []/' craft.yml
                 
                 export EMBED="$(Build.SourcesDirectory)/frankenphp"
-                ./build-static.sh
+                
+                # 开启 SPC 详细输出，并在失败时打印最后 100 行日志
+                export SPC_OPT_BUILD_ARGS="-v"
+                if ! ./build-static.sh; then
+                  echo "=== spc.shell.log 最后 100 行 ==="
+                  tail -n 100 dist/log/spc.shell.log || true
+                  echo "=== lib.curl.cmake-configure.log ==="
+                  cat dist/log/lib.curl.cmake-configure.log || true
+                  exit 1
+                fi
+                
                 output="$(Build.ArtifactStagingDirectory)/binary"
                 mkdir -p "$output"
                 binary="dist/frankenphp-mac-$(uname -m)"
