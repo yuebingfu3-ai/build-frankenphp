@@ -71,6 +71,13 @@ jobs:
               brew install cmake bison re2c pkg-config
               export PATH="$(brew --prefix bison)/bin:$PATH"
 
+              # 检查 GITHUB_TOKEN 是否已提供，缺失或未被替换则立即失败
+              if [[ -z "${GITHUB_TOKEN:-}" || "${GITHUB_TOKEN}" == '$(GITHUB_TOKEN)' ]]; then
+                echo "ERROR: GITHUB_TOKEN 未设置或未被替换。请先在 Azure DevOps 管道变量中添加名为 GITHUB_TOKEN 的机密变量，并填入有效的 GitHub Personal Access Token。" >&2
+                exit 1
+              fi
+              echo "GITHUB_TOKEN 已设置，长度: ${#GITHUB_TOKEN}"
+
               work_dir="$(Pipeline.Workspace)/spc-curl-work"
               mkdir -p "$work_dir"
               cd "$work_dir"
@@ -95,6 +102,8 @@ jobs:
                 exit 1
               fi
             displayName: 单独编译 curl 并输出完整报错日志
+            env:
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
 
   # 编译时仅生成所选平台的任务；all 会生成四个独立任务。
   - ${{ each platform in split('macos_arm64,macos_x64,windows_x64,linux_x64', ',') }}:
