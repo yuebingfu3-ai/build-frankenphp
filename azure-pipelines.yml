@@ -1,356 +1,251 @@
-# 将仓库 frankenphp/ 中已准备好的主应用嵌入 FrankenPHP。
-# Run pipeline 时选择 target，也可修改下方 default 设置默认平台。
 trigger: none
 pr: none
 
 parameters:
-  - name: target
-    displayName: 选择编译平台（all 为全部平台）
+  - name: buildStage
+    displayName: 选择执行阶段
     type: string
-    default: macos_x64
+    default: pack_app
     values:
-      - macos_arm64
-      - macos_x64
-      - windows_x64
-      - linux_x64
-      - all
-      - test_macos_curl
-
-  - name: macArmPool
-    displayName: macOS ARM64 Agent Pool（可填写自托管池名称）
-    type: string
-    default: Azure Pipelines
+      - build_base    # 仅编译 PHP + 扩展底座并产出 buildroot 归档（耗时较长）
+      - pack_app      # 直接下载已有 buildroot 嵌入业务代码打包（快速）
+      - full          # 先编底座，紧接着打包应用
 
   - name: frankenphpRef
-    displayName: FrankenPHP Git ref（macOS）
+    displayName: FrankenPHP Git ref
     type: string
     default: main
 
-  - name: linuxBuilderImage
-    displayName: FrankenPHP Linux 静态编译镜像
+  - name: baseArtifactPipelineId
+    displayName: 复用指定 Build ID 的 buildroot（留空则拉取同流水线最新成功产物）
     type: string
-    default: dunglas/frankenphp:static-builder-gnu
-
-  - name: windowsSpcVersion
-    displayName: Windows StaticPHP v3 编译工具版本
-    type: string
-    default: nightly
+    default: ''
 
 variables:
   - group: frankenphp-build
   - name: phpVersion
     value: '8.4'
-
+  # 保留业务所需扩展
   - name: phpExtensions
     value: 'bcmath,ctype,curl,dom,fileinfo,filter,gd,iconv,libxml,mbstring,openssl,pcntl,pdo,pdo_mysql,pdo_sqlite,session,simplexml,sqlite3,tokenizer,xml,xmlreader,xmlwriter,zip,zlib,opcache'
-  # 缓存版本号，需要强制失效缓存时递增
   - name: cacheVersion
     value: 'v1'
 
 jobs:
-  - ${{ if eq(parameters.target, 'test_macos_curl') }}:
-      - job: Test_MacOS_Curl
-        displayName: 快速测试 macOS x64 编译 curl
-        timeoutInMinutes: 30
+  # =========================================================================
+  # 阶段一：独立编译 macOS x64 静态 PHP 底座并打包 buildroot
+  # =========================================================================
+  - ${{ if or(eq(parameters.buildStage, 'build_base'), eq(parameters.buildStage, 'full')) }}:
+      - job: Build_MacOS_x64_Base
+        displayName: '阶段一：编译 PHP 底座 (macOS x64)'
+        timeoutInMinutes: 180
         pool:
           vmImage: macOS-15
-        steps:
-          - bash: |
-              set -euo pipefail
-              echo "$(GITHUB_TOKEN)"
-              if [[ -z "${GITHUB_TOKEN:-}" ]]; then
-                echo "ERROR: GITHUB_TOKEN 环境变量为空" >&2
-                exit 1
-              fi
-              echo "GITHUB_TOKEN 已注入，长度: ${#GITHUB_TOKEN}"
-            displayName: 检查 GITHUB_TOKEN
-            env:
-              GITHUB_TOKEN: $(GITHUB_TOKEN)
 
+        steps:
           - checkout: none
 
           - task: Cache@2
-            displayName: 缓存 Homebrew 下载
+            displayName: 缓存 Homebrew 基础工具
             inputs:
-              key: 'brew | "$(Agent.OS)" | test-curl | $(cacheVersion)'
+              key: 'brew-tools | "$(Agent.OS)" | x64 | $(cacheVersion)'
               path: $(HOME)/Library/Caches/Homebrew
 
           - task: Cache@2
-            displayName: 缓存 spc curl 构建目录
+            displayName: 缓存 spc 下载的源码包 (downloads)
             inputs:
-              key: 'spc-curl-work | "$(Agent.OS)" | "$(Agent.OSArchitecture)" | $(cacheVersion)'
-              path: $(Pipeline.Workspace)/spc-curl-work
+              key: 'spc-downloads | "$(Agent.OS)" | x64 | "$(phpVersion)" | $(cacheVersion)'
+              path: $(Pipeline.Workspace)/spc-work/downloads
               restoreKeys: |
-                spc-curl-work | "$(Agent.OS)" | "$(Agent.OSArchitecture)"
+                spc-downloads | "$(Agent.OS)" | x64
 
           - bash: |
               set -euo pipefail
-              
-              if [[ -z "${GITHUB_TOKEN:-}" ]]; then
-                echo "ERROR: GITHUB_TOKEN 未注入到下载步骤" >&2
+              if [[ "$(uname -m)" != "x86_64" ]]; then
+                echo "Agent 架构错误：期望 x86_64，实际为 $(uname -m)" >&2
                 exit 1
               fi
-              
-              brew install cmake bison re2c pkg-config
-              export PATH="$(brew --prefix bison)/bin:$PATH"
-              
-              work_dir="$(Pipeline.Workspace)/spc-curl-work"
+
+              # 仅安装构建工具，避免安装 curl/openssl 等库干扰 spc 静态链接
+              brew install cmake bison re2c pkg-config autoconf automake libtool
+              export PATH="$(brew --prefix bison)/bin:$(brew --prefix libtool)/libexec/gnubin:$PATH"
+
+              work_dir="$(Pipeline.Workspace)/spc-work"
               mkdir -p "$work_dir"
               cd "$work_dir"
-              
-              ver=$(curl -fsSL https://dl.static-php.dev/v3/spc-bin/LATEST_VERSION.txt)
-              arch=$(uname -m)
-              if [ "$arch" = "arm64" ]; then
-                spc_url="https://dl.static-php.dev/v3/spc-bin/${ver}/spc-macos-aarch64"
-              else
-                spc_url="https://dl.static-php.dev/v3/spc-bin/${ver}/spc-macos-x86_64"
-              fi
-              curl -fsSL "$spc_url" -o spc
+
+              # 下载最新 nightly 版 spc（macOS x86_64）
+              curl -fsSL -o spc https://dl.static-php.dev/v3/spc-bin/nightly/spc-macos-x86_64
               chmod +x ./spc
-              
+
               ./spc doctor --auto-fix || true
-              ./spc download --for-extensions="curl" --prefer-binary
-              if ! ./spc build curl --with-libs="curl" --build-cli -v; then
-                echo "=== spc.shell.log 最后 120 行 ==="
-                tail -n 120 log/spc.shell.log || true
-                echo "=== CMakeConfigureLog ==="
+
+              # 1. 下载 PHP 与扩展依赖源码（brotli 为 FrankenPHP 默认 Caddy 模块所需）
+              ./spc download \
+                --with-php="$(phpVersion)" \
+                --for-extensions="$(phpExtensions)" \
+                --for-libs="brotli" \
+                --prefer-binary \
+                --retry=5
+
+              # 2. 编译静态库与 Embed SAPI（libphp.a），必须显式指定 --build-embed
+              export CFLAGS="-Wno-implicit-function-declaration"
+              if ! ./spc build "$(phpExtensions)" \
+                --with-libs="brotli" \
+                --build-embed \
+                --enable-zts \
+                --no-strip \
+                -v; then
+                echo "==================== spc.shell.log 最后 150 行 ===================="
+                tail -n 150 log/spc.shell.log || true
+                echo "==================== lib.curl.cmake-configure.log ===================="
                 cat log/lib.curl.cmake-configure.log || true
                 exit 1
               fi
-            displayName: 单独编译 curl 并输出完整报错日志
+
+              # 3. 验证 buildroot 关键产物完整性
+              if [[ ! -f "buildroot/lib/libphp.a" ]] || [[ ! -f "buildroot/bin/php-config" ]]; then
+                echo "ERROR: buildroot 缺少 libphp.a 或 php-config" >&2
+                exit 1
+              fi
+
+              # 4. 打包 buildroot（保留符号链接与权限）
+              out_dir="$(Build.ArtifactStagingDirectory)/base"
+              mkdir -p "$out_dir"
+              tar -czf "$out_dir/buildroot-macos-x64.tar.gz" -C "$work_dir" buildroot
+              ls -lh "$out_dir/buildroot-macos-x64.tar.gz"
+            displayName: 编译静态 PHP 与扩展并归档 buildroot
             env:
               GITHUB_TOKEN: $(GITHUB_TOKEN)
 
-  # 编译时仅生成所选平台的任务；all 会生成四个独立任务。
-  - ${{ each platform in split('macos_arm64,macos_x64,windows_x64,linux_x64', ',') }}:
-    - ${{ if or(eq(parameters.target, 'all'), eq(parameters.target, platform)) }}:
-      - job: ${{ format('Build_{0}', platform) }}
-        displayName: ${{ format('编译 FrankenPHP ({0})', platform) }}
-        timeoutInMinutes: 180
+          - task: PublishPipelineArtifact@1
+            displayName: 发布 php-buildroot-macos-x64 产物
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)/base/buildroot-macos-x64.tar.gz
+              artifact: php-buildroot-macos-x64
 
+  # =========================================================================
+  # 阶段二：复用 buildroot 嵌入主应用并生成 FrankenPHP 二进制（快速链接）
+  # =========================================================================
+  - ${{ if or(eq(parameters.buildStage, 'pack_app'), eq(parameters.buildStage, 'full')) }}:
+      - job: Pack_MacOS_x64_App
+        displayName: '阶段二：嵌入主应用打包 (macOS x64)'
+        ${{ if eq(parameters.buildStage, 'full') }}:
+          dependsOn: Build_MacOS_x64_Base
+        timeoutInMinutes: 45
         pool:
-          ${{ if eq(platform, 'linux_x64') }}:
-            vmImage: ubuntu-24.04
-          ${{ if eq(platform, 'windows_x64') }}:
-            vmImage: windows-2025
-          ${{ if eq(platform, 'macos_x64') }}:
-            vmImage: macOS-15
-          ${{ if eq(platform, 'macos_arm64') }}:
-            ${{ if eq(parameters.macArmPool, 'Azure Pipelines') }}:
-              # Microsoft 托管 ARM64 镜像需要组织已获得预览访问权限。
-              vmImage: macos-15-arm64
-            ${{ else }}:
-              # 可使用安装了 Azure Pipelines Agent 和 Homebrew 的 Apple Silicon Mac。
-              name: ${{ parameters.macArmPool }}
+          vmImage: macOS-15
 
         steps:
           - checkout: self
             clean: true
 
-          - ${{ if ne(platform, 'windows_x64') }}:
-            - bash: |
-                set -euo pipefail
-                app_dir="$(Build.SourcesDirectory)/frankenphp"
-                for required_file in artisan composer.json composer.lock vendor/autoload.php public/index.php public/mix-manifest.json; do
-                  if [[ ! -s "$app_dir/$required_file" ]]; then
-                    echo "缺少主应用文件: frankenphp/$required_file" >&2
-                    exit 1
-                  fi
-                done
-                # Git 不跟踪空目录，恢复 Laravel 运行时所需的目录结构。
-                mkdir -p "$app_dir"/{bootstrap/cache,storage/app/public,storage/framework/cache/data,storage/framework/sessions,storage/framework/views,storage/framework/testing,storage/logs,public/tmp,public/uploads}
-              displayName: 检查预编译的主应用文件
-
-          - ${{ if eq(platform, 'linux_x64') }}:
-            - bash: |
-                set -euo pipefail
-                app_dir="$(Build.SourcesDirectory)/frankenphp"
-                output="$(Build.ArtifactStagingDirectory)/binary"
-                mkdir -p "$output"
-                docker run --rm \
-                  -v "$app_dir:/go/src/app/dist/app:ro" \
-                  -v "$output:/output" \
-                  -e EMBED=/go/src/app/dist/app \
-                  -e OUTPUT_DIR=/output \
-                  -e PHP_VERSION="$PHP_VERSION" \
-                  -e PHP_EXTENSIONS="$PHP_EXTENSIONS" \
-                  "$BUILDER_IMAGE"
-                sudo chown -R "$(id -u):$(id -g)" "$output"
-                mv "$output/frankenphp-linux-x86_64" "$output/wookteam-server"
-              displayName: 编译 Linux x64
-              env:
-                BUILDER_IMAGE: ${{ parameters.linuxBuilderImage }}
-                PHP_VERSION: $(phpVersion)
-                PHP_EXTENSIONS: $(phpExtensions)
-
-          - ${{ if or(eq(platform, 'macos_arm64'), eq(platform, 'macos_x64')) }}:
-            - task: Cache@2
-              displayName: 缓存 Homebrew 下载
-              inputs:
-                key: 'brew | "$(Agent.OS)" | $(platform) | $(cacheVersion)'
-                path: $(HOME)/Library/Caches/Homebrew
-
-            - task: Cache@2
-              displayName: 缓存 FrankenPHP 构建目录
-              inputs:
-                key: 'frankenphp-mac | "$(Agent.OS)" | $(platform) | "$(phpVersion)" | $(cacheVersion)'
-                path: $(Pipeline.Workspace)/frankenphp-cache
-                restoreKeys: |
-                  frankenphp-mac | "$(Agent.OS)" | $(platform)
-
-            - bash: |
-                set -euo pipefail
-                if [[ "$(uname -m)" != "$EXPECTED_ARCH" ]]; then
-                  echo "Agent 架构错误：需要 $EXPECTED_ARCH，实际为 $(uname -m)" >&2
+          # 检查仓库中预编译的业务代码
+          - bash: |
+              set -euo pipefail
+              app_dir="$(Build.SourcesDirectory)/frankenphp"
+              for required_file in artisan composer.json composer.lock vendor/autoload.php public/index.php public/mix-manifest.json; do
+                if [[ ! -s "$app_dir/$required_file" ]]; then
+                  echo "缺少主应用文件: frankenphp/$required_file" >&2
                   exit 1
                 fi
-                brew install cmake bison re2c pkg-config
-                export PATH="$(brew --prefix bison)/bin:$PATH"
+              done
+              mkdir -p "$app_dir"/{bootstrap/cache,storage/app/public,storage/framework/cache/data,storage/framework/sessions,storage/framework/views,storage/framework/testing,storage/logs,public/tmp,public/uploads}
+            displayName: 检查预编译的主应用文件
 
-                work_dir="$(Pipeline.Workspace)/frankenphp-cache"
-                mkdir -p "$work_dir"
+          # 拉取阶段一产出的 buildroot
+          - ${{ if eq(parameters.buildStage, 'full') }}:
+              - task: DownloadPipelineArtifact@2
+                displayName: 下载当前流水线生成的 buildroot
+                inputs:
+                  buildType: current
+                  artifactName: php-buildroot-macos-x64
+                  targetPath: $(Pipeline.Workspace)/base-artifact
+          - ${{ else }}:
+              - task: DownloadPipelineArtifact@2
+                displayName: 下载历史构建的 buildroot
+                inputs:
+                  buildType: specific
+                  project: $(System.TeamProject)
+                  definition: $(System.DefinitionId)
+                  ${{ if ne(parameters.baseArtifactPipelineId, '') }}:
+                    buildVersionToDownload: specific
+                    pipelineId: ${{ parameters.baseArtifactPipelineId }}
+                  ${{ else }}:
+                    buildVersionToDownload: latestFromBranch
+                    branchName: $(Build.SourceBranch)
+                  artifactName: php-buildroot-macos-x64
+                  targetPath: $(Pipeline.Workspace)/base-artifact
 
-                # 复用缓存中的源码目录；不存在或 ref 变化时重新克隆
-                if [[ ! -d "$work_dir/.git" ]]; then
-                  git clone --depth 1 --branch "$FRANKENPHP_REF" https://github.com/php/frankenphp.git "$work_dir"
-                else
-                  cd "$work_dir"
-                  git fetch --depth 1 origin "$FRANKENPHP_REF"
-                  git checkout -B "$FRANKENPHP_REF" FETCH_HEAD
-                  git clean -fdx -e dist -e log
-                fi
-                cd "$work_dir"
+          - task: Cache@2
+            displayName: 缓存 Go 模块依赖
+            inputs:
+              key: 'go-mod | "$(Agent.OS)" | x64 | $(cacheVersion)'
+              path: $(HOME)/go/pkg/mod
 
-                # 修复 phpVersion != 8.6 时 build-static.sh 留下空 custom-git: 导致 YAML 校验失败的问题
-                sed -i '' 's/^  custom-git:$/  custom-git: []/' craft.yml
+          - bash: |
+              set -euo pipefail
+              go version
 
-                export EMBED="$(Build.SourcesDirectory)/frankenphp"
+              work_dir="$(Pipeline.Workspace)/frankenphp-src"
+              git clone --depth 1 --branch "$FRANKENPHP_REF" \
+                https://github.com/php/frankenphp.git "$work_dir"
+              cd "$work_dir"
 
-                # 开启 SPC 详细输出，并在失败时打印最后 100 行日志
-                export SPC_OPT_BUILD_ARGS="-v"
-                if ! ./build-static.sh; then
-                  echo "=== spc.shell.log 最后 100 行 ==="
-                  tail -n 100 dist/log/spc.shell.log || true
-                  echo "=== lib.curl.cmake-configure.log ==="
-                  cat dist/log/lib.curl.cmake-configure.log || true
-                  exit 1
-                fi
+              # 解压第一阶段产出的 buildroot 到 dist/buildroot
+              mkdir -p dist
+              tar -xzf "$(Pipeline.Workspace)/base-artifact/buildroot-macos-x64.tar.gz" -C dist
 
-                output="$(Build.ArtifactStagingDirectory)/binary"
-                mkdir -p "$output"
-                binary="dist/frankenphp-mac-$(uname -m)"
-                if [[ ! -f "$binary" ]]; then
-                  binary="dist/frankenphp-darwin-$(uname -m)"
-                fi
-                cp "$binary" "$output/docurio-server"
-              displayName: 编译 macOS
-              env:
-                ${{ if eq(platform, 'macos_arm64') }}:
-                  EXPECTED_ARCH: arm64
-                ${{ else }}:
-                  EXPECTED_ARCH: x86_64
-                FRANKENPHP_REF: ${{ parameters.frankenphpRef }}
-                PHP_VERSION: $(phpVersion)
-                PHP_EXTENSIONS: $(phpExtensions)
+              # 修正 php-config 和 .pc 文件中的硬编码旧路径
+              buildroot_abs="$work_dir/dist/buildroot"
+              old_prefix=$(grep -E '^prefix=' "$buildroot_abs/bin/php-config" | cut -d'"' -f2)
+              if [[ -n "$old_prefix" && "$old_prefix" != "$buildroot_abs" ]]; then
+                echo "重定位 buildroot 路径: $old_prefix -> $buildroot_abs"
+                find "$buildroot_abs/bin" "$buildroot_abs/lib/pkgconfig" -type f -exec sed -i '' "s|$old_prefix|$buildroot_abs|g" {} +
+              fi
 
-          - ${{ if eq(platform, 'windows_x64') }}:
-            - pwsh: |
-                $ErrorActionPreference = 'Stop'
-                $appDir = Join-Path $env:BUILD_SOURCESDIRECTORY 'frankenphp'
-                $requiredFiles = @('artisan', 'composer.json', 'composer.lock', 'vendor/autoload.php', 'public/index.php', 'public/mix-manifest.json')
-                foreach ($relative in $requiredFiles) {
-                    $file = Get-Item -LiteralPath (Join-Path $appDir $relative) -ErrorAction SilentlyContinue
-                    if (-not $file -or $file.PSIsContainer -or $file.Length -eq 0) {
-                        throw "缺少主应用文件: frankenphp/$relative"
-                    }
-                }
-                $runtimeDirs = @('bootstrap/cache', 'storage/app/public', 'storage/framework/cache/data', 'storage/framework/sessions', 'storage/framework/views', 'storage/framework/testing', 'storage/logs', 'public/tmp', 'public/uploads')
-                foreach ($relative in $runtimeDirs) {
-                    New-Item -ItemType Directory -Force -Path (Join-Path $appDir $relative) | Out-Null
-                }
-              displayName: 检查预编译的主应用文件（Windows）
+              # 设置 CGO 编译与链接参数，指向解压出来的 buildroot
+              export CGO_ENABLED=1
+              export CGO_CFLAGS="$("$buildroot_abs/bin/php-config" --includes) -I$buildroot_abs/include"
+              export CGO_LDFLAGS="$("$buildroot_abs/bin/php-config" --ldflags) $("$buildroot_abs/bin/php-config" --libs) -L$buildroot_abs/lib"
+              export PKG_CONFIG_PATH="$buildroot_abs/lib/pkgconfig"
 
-            - task: Cache@2
-              displayName: 缓存 Windows StaticPHP 构建目录
-              inputs:
-                key: 'frankenphp-win | "$(Agent.OS)" | "$(phpVersion)" | $(windowsSpcVersion) | $(cacheVersion)'
-                path: $(Pipeline.Workspace)/frankenphp-static
-                restoreKeys: |
-                  frankenphp-win | "$(Agent.OS)" | "$(phpVersion)"
+              # 准备 FrankenPHP 嵌入目录（遵循官方 build-static.sh 的 EMBED 机制）
+              app_dir="$(Build.SourcesDirectory)/frankenphp"
+              mkdir -p caddy/frankenphp/embed
+              cp -a "$app_dir/." caddy/frankenphp/embed/
 
-            - pwsh: |
-                $ErrorActionPreference = 'Stop'
-                $appDir = Join-Path $env:BUILD_SOURCESDIRECTORY 'frankenphp'
-                $workDir = Join-Path $env:PIPELINE_WORKSPACE 'frankenphp-static'
-                New-Item -ItemType Directory -Force -Path $workDir | Out-Null
-                Set-Location $workDir
-                $spc = Join-Path $workDir 'spc.exe'
-                Invoke-WebRequest -Uri "https://dl.static-php.dev/v3/spc-bin/$env:SPC_VERSION/spc-windows-x64.exe" -OutFile $spc
+              # 安装 xcaddy 并构建最终二进制
+              go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+              export PATH="$(go env GOPATH)/bin:$PATH"
 
-                # PCNTL 为 Unix 扩展，Windows 静态 PHP 不支持。
-                $extensions = ($env:PHP_EXTENSIONS.Split(',') | Where-Object { $_ -ne 'pcntl' }) -join ','
-                $embedPath = $appDir.Replace('\', '/').Replace("'", "''")
-                @"
-                php-version: '$env:PHP_VERSION'
-                extensions: '$extensions'
-                sapi:
-                  - frankenphp
-                build-options:
-                  enable-zts: true
-                  with-frankenphp-app: '$embedPath'
-                download-options:
-                  prefer-binary: true
-                  retry: 5
-                "@ | Set-Content -LiteralPath 'craft.yml' -Encoding utf8
+              output="$(Build.ArtifactStagingDirectory)/binary"
+              mkdir -p "$output"
 
-                & $spc doctor --install
-                if ($LASTEXITCODE -ne 0) { throw 'StaticPHP 环境准备失败' }
-                & $spc craft craft.yml
-                if ($LASTEXITCODE -ne 0) { throw 'Windows FrankenPHP 编译失败' }
+              CGO_ENABLED=1 \
+              XCADDY_GO_BUILD_FLAGS="-ldflags='-w -s -extldflags \"-dead_strip\"' -tags=nobadger,nomysql,nopgx,frankenphp_embed" \
+              xcaddy build \
+                --output "$output/docurio-server" \
+                --with github.com/dunglas/frankenphp/caddy \
+                --with github.com/dunglas/mercure/caddy \
+                --with github.com/dunglas/vulcain/caddy \
+                --with github.com/dunglas/caddy-cbrotli
 
-                $output = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'binary'
-                New-Item -ItemType Directory -Force -Path $output | Out-Null
-                Copy-Item -LiteralPath (Join-Path $workDir 'buildroot/bin/frankenphp.exe') -Destination (Join-Path $output 'docurio-server.exe')
-              displayName: 编译 Windows x64（StaticPHP v3 静态嵌入）
-              env:
-                SPC_VERSION: ${{ parameters.windowsSpcVersion }}
-                PHP_VERSION: $(phpVersion)
-                PHP_EXTENSIONS: $(phpExtensions)
+              chmod +x "$output/docurio-server"
+              strip -S "$output/docurio-server"
+              codesign --force --sign - "$output/docurio-server"
 
-          - ${{ if ne(platform, 'windows_x64') }}:
-            - bash: |
-                set -euo pipefail
-                chmod +x docurio-server
-                if [[ "$(uname -s)" == Darwin ]]; then
-                  strip -S docurio-server
-                  codesign --force --sign - docurio-server
-                else
-                  strip --strip-debug docurio-server
-                fi
-                file docurio-server
-                ./docurio-server version
-                ./docurio-server php-cli -r 'print_r(get_loaded_extensions());'
-                ./docurio-server php-cli artisan --version
-              displayName: 检查编译产物
-              workingDirectory: $(Build.ArtifactStagingDirectory)/binary
-
-          - ${{ if eq(platform, 'windows_x64') }}:
-            - pwsh: |
-                $ErrorActionPreference = 'Stop'
-                & .\docurio-server.exe version
-                if ($LASTEXITCODE -ne 0) { throw 'FrankenPHP 版本检查失败' }
-                & .\docurio-server.exe php-cli -r 'print_r(get_loaded_extensions());'
-                if ($LASTEXITCODE -ne 0) { throw 'PHP 扩展检查失败' }
-                & .\docurio-server.exe php-cli artisan --version
-                if ($LASTEXITCODE -ne 0) { throw 'Laravel 检查失败' }
-              displayName: 检查 Windows 编译产物
-              workingDirectory: $(Build.ArtifactStagingDirectory)/binary
+              # 验证产物
+              file "$output/docurio-server"
+              "$output/docurio-server" version
+              "$output/docurio-server" php-cli -r 'print_r(get_loaded_extensions());'
+              "$output/docurio-server" php-cli artisan --version
+            displayName: 链接 buildroot 并打包 FrankenPHP
+            env:
+              FRANKENPHP_REF: ${{ parameters.frankenphpRef }}
 
           - task: PublishPipelineArtifact@1
-            displayName: 发布 FrankenPHP 二进制文件
+            displayName: 发布最终二进制产物
             inputs:
-              ${{ if eq(platform, 'windows_x64') }}:
-                targetPath: $(Build.ArtifactStagingDirectory)/binary/docurio-server.exe
-              ${{ else }}:
-                targetPath: $(Build.ArtifactStagingDirectory)/binary/docurio-server
-              artifact: ${{ format('docurio-{0}', replace(platform, '_', '-')) }}
+              targetPath: $(Build.ArtifactStagingDirectory)/binary/docurio-server
+              artifact: docurio-macos-x64
