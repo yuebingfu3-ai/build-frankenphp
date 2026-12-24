@@ -89,7 +89,11 @@ jobs:
                 --retry=5
 
               # 2. 编译静态库与 Embed SAPI（libphp.a），必须显式指定 --build-embed
-              export CFLAGS="-Wno-implicit-function-declaration"
+              
+              rm -rf source/curl/build
+              export CFLAGS="-Wno-implicit-function-declaration -DOPENSSL_NO_ENGINE"
+              export CXXFLAGS="-DOPENSSL_NO_ENGINE"
+              
               if ! ./spc build "$(phpExtensions)" \
                 --with-libs="brotli" \
                 --build-embed \
