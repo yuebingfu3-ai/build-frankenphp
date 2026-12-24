@@ -81,6 +81,7 @@ jobs:
               ./spc doctor --auto-fix || true
 
               # 1. 下载 PHP 与扩展依赖源码（brotli 为 FrankenPHP 默认 Caddy 模块所需）
+              # 1. 下载所有源码与预编译包
               ./spc download \
                 --with-php="$(phpVersion)" \
                 --for-extensions="$(phpExtensions)" \
@@ -88,22 +89,40 @@ jobs:
                 --prefer-binary \
                 --retry=5
 
-              # 2. 编译静态库与 Embed SAPI（libphp.a），必须显式指定 --build-embed
-              
-              rm -rf source/curl/build
-              export CFLAGS="-Wno-implicit-function-declaration -DOPENSSL_NO_ENGINE"
-              export CXXFLAGS="-DOPENSSL_NO_ENGINE"
-              
+              # 2. 直接对 downloads/ 中的 curl 源码包打补丁，强制屏蔽 ENGINE API
+              rm -rf source/curl /tmp/curl-patch
+              mkdir -p /tmp/curl-patch
+              curl_tar=$(ls downloads/curl-*.tar.* | head -n 1)
+              echo "正在修补 curl 源码包: $curl_tar"
+              tar -xf "$curl_tar" -C /tmp/curl-patch
+              curl_src_dir=$(find /tmp/curl-patch -mindepth 1 -maxdepth 1 -type d | head -n 1)
+
+              # 在 lib/vtls/openssl.c 最顶部注入 #define OPENSSL_NO_ENGINE 1
+              printf '#define OPENSSL_NO_ENGINE 1\n#undef HAVE_OPENSSL_ENGINE\n' > /tmp/curl-patch/header.txt
+              cat "$curl_src_dir/lib/vtls/openssl.c" >> /tmp/curl-patch/header.txt
+              mv /tmp/curl-patch/header.txt "$curl_src_dir/lib/vtls/openssl.c"
+
+              # 重新打包覆盖 downloads/ 里的原文件（保持原文件名与压缩格式）
+              if [[ "$curl_tar" == *.tar.xz ]]; then
+                tar -cJf "$curl_tar" -C /tmp/curl-patch "$(basename "$curl_src_dir")"
+              elif [[ "$curl_tar" == *.tar.gz ]]; then
+                tar -czf "$curl_tar" -C /tmp/curl-patch "$(basename "$curl_src_dir")"
+              else
+                tar -cjf "$curl_tar" -C /tmp/curl-patch "$(basename "$curl_src_dir")"
+              fi
+              rm -rf /tmp/curl-patch
+
+              # 3. 开始编译静态 PHP 底座
               if ! ./spc build "$(phpExtensions)" \
                 --with-libs="brotli" \
                 --build-embed \
                 --enable-zts \
                 --no-strip \
                 -v; then
-                echo "==================== 关键编译错误 (error:) ===================="
-                grep -iE "error:|undefined symbol|fatal error|ld: " log/spc.shell.log | tail -n 50 || true
-                echo "==================== spc.shell.log 最后 100 行 ===================="
-                tail -n 100 log/spc.shell.log || true
+                echo "==================== 真正编译报错 (error:) ===================="
+                grep -iE "error:|fatal error|undefined symbol|ld:" log/spc.shell.log | tail -n 50 || true
+                echo "==================== spc.shell.log 最后 80 行 ===================="
+                tail -n 80 log/spc.shell.log || true
                 exit 1
               fi
 
